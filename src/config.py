@@ -86,55 +86,17 @@ ANTI_SPAM_HORAS = 4
 
 ROTAS: list[RotaConfig] = [
     RotaConfig(
-        id="maceio",
+        # Carnaval 2027 (adicionada em 29/11/2026): NAT→BHZ em 05 ou 06/02,
+        # volta em 14/02. Usa o modo "dois trechos" pra comparar as duas
+        # datas de ida como trechos avulsos, numa rota e num e-mail só.
+        id="natal_bh_fev2027",
         origem="NAT",
-        destino="MCZ",
-        data_ida="2026-12-19",
-        data_volta="2026-12-21",
-        email_env_var="EMAIL_DESTINO",
-        # Fixado em 27/08/2026 a partir dos candidatos da primeira rodada real.
-        itinerario_referencia={"cia": "Gol", "saida_ida_hora_min": "11:40", "saida_ida_hora_max": "12:40"},
-    ),
-    # Desativada em 01/11/2026. O histórico continua no banco sob o id "sao_luis";
-    # pra reativar, é só descomentar.
-    # RotaConfig(
-    #     id="sao_luis",
-    #     origem="NAT",
-    #     destino="SLZ",
-    #     data_ida="2027-01-08",
-    #     data_volta="2027-01-11",
-    #     email_env_var="EMAIL_DESTINO_2",
-    #     # Fixado em 27/08/2026 a partir dos candidatos da primeira rodada real.
-    #     itinerario_referencia={"cia": "LATAM", "saida_ida_hora_min": "11:55", "saida_ida_hora_max": "12:55"},
-    # ),
-    RotaConfig(
-        # id novo (era "belo_horizonte", 29/12 → 05/01) porque as datas mudaram em
-        # 19/10/2026: o histórico é por rota, não por data, e misturar preços de
-        # datas diferentes estragaria mediana/mínimo. O histórico antigo continua
-        # no banco sob o id "belo_horizonte".
-        id="belo_horizonte_natal",
-        origem="BHZ",  # city code — fast-flights aceita direto; SerpApi traduz pra CNF (ver fast_flights_client._TRADUCAO_SERPAPI)
-        destino="NAT",
-        data_ida="2026-12-25",
-        data_volta="2027-01-01",
+        destino="BHZ",
+        data_ida="2027-02-05",
+        datas_ida_extras=["2027-02-06"],
+        volta_origem="BHZ",
+        volta_destino="NAT",
+        data_volta="2027-02-14",
         email_env_var="EMAIL_DESTINO_3",
-        # Fixado em 05/09/2026 a partir dos candidatos da primeira rodada real
-        # (pras datas antigas — revisar se a LATAM nessa janela não existir em 25/12).
-        itinerario_referencia={"cia": "LATAM", "saida_ida_hora_min": "10:00", "saida_ida_hora_max": "11:00"},
-    ),
-    RotaConfig(
-        # Ida e volta por cidades diferentes (adicionada em 05/11/2026):
-        # NAT→BSB em 02 ou 03/01, BSB→REC em 07 ou 08/01. Rastreia as 4
-        # combinações como trechos avulsos (ver modo "dois trechos" acima).
-        id="natal_brasilia_recife",
-        origem="NAT",
-        destino="BSB",
-        data_ida="2027-01-02",
-        datas_ida_extras=["2027-01-03"],
-        volta_origem="BSB",
-        volta_destino="REC",
-        data_volta="2027-01-07",
-        datas_volta_extras=["2027-01-08"],
-        email_env_var="EMAIL_DESTINO_4",
     ),
 ]
