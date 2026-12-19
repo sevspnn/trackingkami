@@ -27,7 +27,6 @@ def carregar_env(path: Path) -> dict:
 
 def main():
     env = carregar_env(Path(__file__).resolve().parent.parent / ".env")
-    serpapi_key = env.get("SERPAPI_KEY")
 
     rota_id = sys.argv[1] if len(sys.argv) > 1 else config.ROTAS[0].id
     rota = next(r for r in config.ROTAS if r.id == rota_id)
@@ -38,7 +37,8 @@ def main():
 
     for i, spec in enumerate(queries):
         t0 = time.time()
-        resultado = ffc.executar_consulta(spec, serpapi_key=serpapi_key)
+        # Só fast-flights: teste manual não gasta quota do SerpApi.
+        resultado = ffc.tentar_fast_flights_com_retry(spec)
         dt = time.time() - t0
 
         status = "OK" if resultado["ok"] else "FALHA"

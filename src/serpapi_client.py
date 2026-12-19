@@ -126,3 +126,14 @@ def buscar_price_insights(
         typical_high_centavos=_reais_para_centavos(typical[1]),
         price_history=historico,
     )
+
+
+def buscas_restantes(api_key: str, timeout: int = 15) -> Optional[int]:
+    """Quantas buscas ainda restam no plano (account API — não gasta busca).
+    None se não deu pra consultar; quem chama decide o que fazer."""
+    try:
+        r = requests.get("https://serpapi.com/account.json", params={"api_key": api_key}, timeout=timeout)
+        r.raise_for_status()
+        return int(r.json()["total_searches_left"])
+    except Exception:
+        return None

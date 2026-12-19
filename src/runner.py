@@ -26,6 +26,7 @@ import emailer
 import fast_flights_client as ffc
 import metrics
 import queries as queries_mod
+import serpapi_client
 from config import RotaConfig
 
 TIPO_PRIMARIO = "round_trip_principal"
@@ -99,6 +100,70 @@ def _ja_enviou_rotina_hoje(conn, rota_id: str, hora_local: datetime) -> bool:
     return any(datetime.fromisoformat(r["ts_utc"]).astimezone(emailer.FUSO_EXIBICAO).date() == hoje for r in rows)
 
 
+def _pode_enviar_falha(conn, rota_id: str, agora_utc: datetime) -> bool:
+    ultima = conn.execute(
+        "SELECT ts_utc FROM notificacoes WHERE rota = ? AND tipo = 'falha' ORDER BY ts_utc DESC LIMIT 1",
+        (rota_id,),
+    ).fetchone()
+    if not ultima:
+        return True
+    return (agora_utc - datetime.fromisoformat(ultima["ts_utc"])) >= timedelta(hours=config.ANTI_SPAM_FALHA_HORAS)
+
+
+def _consultas_para_serpapi(rota: RotaConfig, queries: list[dict], resultados: dict) -> list[dict]:
+    """Quais consultas valem uma busca paga-em-quota no SerpApi. Modo dois
+    trechos: só precisa de 1 preço de ida e 1 de volta — se o fast-flights
+    pegou alguma data de um lado, esse lado não gasta nada; se não pegou
+    nenhuma, vai a 1ª data daquele lado. Modo clássico: só o round-trip
+    principal (é o único que decide se a rodada falhou)."""
+    if not rota.dois_trechos:
+        return [s for s in queries if s["tipo"] == TIPO_PRIMARIO and not resultados[s["tipo"]]["ok"]]
+    escolhidas = []
+    for prefixo in (ffc.TIPO_PREFIXO_TRECHO_IDA, ffc.TIPO_PREFIXO_TRECHO_VOLTA):
+        lado = [s for s in queries if s["tipo"].startswith(prefixo)]
+        if lado and not any(resultados[s["tipo"]]["ok"] for s in lado):
+            escolhidas.append(lado[0])
+    return escolhidas
+
+
+def _serpapi_bloqueado(conn, serpapi_key: str, hora_local: datetime) -> Optional[str]:
+    """Motivo pra NÃO chamar o SerpApi agora, ou None se pode."""
+    if conn is not None:
+        inicio_dia_utc = hora_local.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
+        usadas_hoje = db.contar_serpapi_desde(conn, inicio_dia_utc.isoformat())
+        if usadas_hoje >= config.MAX_SERPAPI_POR_DIA:
+            return f"teto de {config.MAX_SERPAPI_POR_DIA} chamadas/dia atingido"
+    restantes = serpapi_client.buscas_restantes(serpapi_key)
+    if restantes is not None and restantes <= config.SERPAPI_RESERVA_MINIMA:
+        return f"quota do plano quase no fim ({restantes} restantes)"
+    return None
+
+
+def _gravar_consulta(conn, rota: RotaConfig, spec: dict, resultado: dict, agora_utc: datetime) -> None:
+    consulta_row = {
+        "rota": rota.id,
+        "ts_utc": agora_utc.isoformat(),
+        "tipo": spec["tipo"],
+        # Modo dois trechos grava os aeroportos de cada trecho (a
+        # volta não é o inverso da ida); o modo clássico mantém a
+        # convenção histórica de sempre gravar os da rota.
+        "origem": spec["aeroporto_origem"] if rota.dois_trechos else rota.origem,
+        "destino": spec["aeroporto_destino"] if rota.dois_trechos else rota.destino,
+        "data_ida": spec["data_ida"],
+        "data_volta": spec["data_volta"],
+        "ok": 1 if resultado["ok"] else 0,
+        "erro": resultado["erro"],
+        "fonte": resultado["fonte"],
+        "google_price_level": resultado["google_price_level"],
+        "google_typical_low": None,
+        "google_typical_high": None,
+    }
+    consulta_id = db.insert_consulta(conn, consulta_row)
+    for oferta in resultado["ofertas"]:
+        db.insert_oferta(conn, consulta_id, oferta.as_row())
+    conn.commit()
+
+
 def _resumo_dois_trechos(rota: RotaConfig, queries: list[dict], resultados: dict) -> dict:
     """Junta as consultas one-way do modo dois trechos num 'resultado
     primário': preço = ida mais barata (entre as datas de ida) + volta mais
@@ -162,49 +227,42 @@ def rodar(*, rota: RotaConfig, serpapi_key: Optional[str], gmail_user: Optional[
     conn = None if dry_run else db.connect(db_path)
     if conn is not None:
         db.init_db(conn)
+    gravadas: set[str] = set()
 
     queries = ffc.construir_queries(rota)
     resultados = {}
 
+    # 1ª passada: só fast-flights (grátis), em todas as consultas.
     for i, spec in enumerate(queries):
-        teto_atingido = conn is not None and db.contar_serpapi_desde(
-            conn, (agora_utc - timedelta(hours=24)).isoformat()
-        ) >= config.MAX_SERPAPI_POR_24H
-        resultado = ffc.executar_consulta(spec, serpapi_key=serpapi_key, serpapi_teto_atingido=teto_atingido)
-        resultados[spec["tipo"]] = resultado
+        resultados[spec["tipo"]] = ffc.tentar_fast_flights_com_retry(spec)
+        if i < len(queries) - 1:
+            _sleep_jitter()
+
+    # 2ª passada: SerpApi só onde faz falta (ver orçamento em config.py).
+    for spec in _consultas_para_serpapi(rota, queries, resultados):
+        if not serpapi_key:
+            resultados[spec["tipo"]]["erro"] += "; sem SERPAPI_KEY pra fallback"
+            continue
+        motivo_bloqueio = _serpapi_bloqueado(conn, serpapi_key, hora_local)
+        if motivo_bloqueio:
+            resultados[spec["tipo"]]["erro"] += f"; fallback SerpApi bloqueado: {motivo_bloqueio}"
+            continue
+        resultados[spec["tipo"]] = ffc.tentar_serpapi(spec, serpapi_key, resultados[spec["tipo"]]["erro"])
+        if conn is not None:
+            # Grava já, pro teto diário enxergar essa chamada na próxima volta do loop.
+            _gravar_consulta(conn, rota, spec, resultados[spec["tipo"]], agora_utc)
+            gravadas.add(spec["tipo"])
+
+    for spec in queries:
+        resultado = resultados[spec["tipo"]]
         log["consultas"][spec["tipo"]] = {
             "ok": resultado["ok"],
             "fonte": resultado["fonte"],
             "n_ofertas": len(resultado["ofertas"]),
             "erro": resultado["erro"],
         }
-
-        if conn is not None:
-            consulta_row = {
-                "rota": rota.id,
-                "ts_utc": agora_utc.isoformat(),
-                "tipo": spec["tipo"],
-                # Modo dois trechos grava os aeroportos de cada trecho (a
-                # volta não é o inverso da ida); o modo clássico mantém a
-                # convenção histórica de sempre gravar os da rota.
-                "origem": spec["aeroporto_origem"] if rota.dois_trechos else rota.origem,
-                "destino": spec["aeroporto_destino"] if rota.dois_trechos else rota.destino,
-                "data_ida": spec["data_ida"],
-                "data_volta": spec["data_volta"],
-                "ok": 1 if resultado["ok"] else 0,
-                "erro": resultado["erro"],
-                "fonte": resultado["fonte"],
-                "google_price_level": resultado["google_price_level"],
-                "google_typical_low": None,
-                "google_typical_high": None,
-            }
-            consulta_id = db.insert_consulta(conn, consulta_row)
-            for oferta in resultado["ofertas"]:
-                db.insert_oferta(conn, consulta_id, oferta.as_row())
-            conn.commit()
-
-        if i < len(queries) - 1:
-            _sleep_jitter()
+        if conn is not None and spec["tipo"] not in gravadas:
+            _gravar_consulta(conn, rota, spec, resultado, agora_utc)
 
     if rota.dois_trechos:
         resumo = _resumo_dois_trechos(rota, queries, resultados)
@@ -335,7 +393,7 @@ def rodar(*, rota: RotaConfig, serpapi_key: Optional[str], gmail_user: Optional[
             if tipo == "rotina":
                 pode_enviar = not _ja_enviou_rotina_hoje(conn, rota.id, hora_local)
             elif tipo == "falha":
-                pode_enviar = True
+                pode_enviar = _pode_enviar_falha(conn, rota.id, agora_utc)
             else:
                 pode_enviar = _pode_enviar_imediato(conn, rota.id, agora_utc)
 

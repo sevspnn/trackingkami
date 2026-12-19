@@ -71,16 +71,28 @@ CLASSE = "economy"
 EMAIL_ROTINA_HORA_LOCAL = 7
 
 MAX_TENTATIVAS_FAST_FLIGHTS = 2
-BACKOFF_BASE_SEGUNDOS = 5
+BACKOFF_BASE_SEGUNDOS = 20
 
-# Teto de chamadas ao SerpApi (fallback) numa janela móvel de 24h, somando todas as
-# rotas. O plano tem 250 buscas/mês; em 13/09/2026 um bug no fast-flights mandou
-# todas as consultas pro fallback (~36/dia) e drenou 90% da quota. Com 6/dia o
-# pior caso do mês fica em 180. Estourou o teto = a consulta falha em vez de gastar.
-MAX_SERPAPI_POR_24H = 6
+# Orçamento do SerpApi (fallback, plano grátis de 250 buscas/mês — estourar não
+# cobra nada, só passa a recusar as chamadas). Conta de 19/12/2026, quando o
+# Google passou a barrar o fast-flights quase sempre:
+#   - uma rodada só precisa de 1 preço de ida + 1 de volta, então o SerpApi é
+#     usado no máximo 2x por rodada, só no lado que o fast-flights não pegou;
+#   - 3 rodadas/dia (ver cron no workflow) x 2 = 6/dia; 6 x 31 dias = 186/mês,
+#     abaixo das 250 mesmo com o fast-flights 100% bloqueado o mês inteiro.
+# O teto conta por dia local (não janela móvel de 24h: com o jitter do cron, a
+# rodada de ontem às 07:25 entraria na janela de hoje às 07:10 e travaria tudo).
+# Em 13/09/2026 um bug mandou tudo pro fallback (~36/dia) e drenou 90% da quota.
+MAX_SERPAPI_POR_DIA = 6
+# Reserva mínima que nunca é gasta (cobre testes locais que também usam a quota).
+SERPAPI_RESERVA_MINIMA = 10
 
-JITTER_ENTRE_CONSULTAS_MIN_S = 3
-JITTER_ENTRE_CONSULTAS_MAX_S = 8
+JITTER_ENTRE_CONSULTAS_MIN_S = 15
+JITTER_ENTRE_CONSULTAS_MAX_S = 40
+
+# No máximo 1 e-mail de falha por rota a cada X horas — se o Google barrar
+# tudo e o SerpApi também falhar, avisa uma vez em vez de toda rodada.
+ANTI_SPAM_FALHA_HORAS = 20
 
 ANTI_SPAM_HORAS = 4
 

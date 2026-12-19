@@ -157,11 +157,8 @@ def _tentar_serpapi_fallback(spec: dict, serpapi_key: str) -> tuple[list[parser_
     return ofertas, price_level
 
 
-def executar_consulta(spec: dict, *, serpapi_key: Optional[str] = None, serpapi_teto_atingido: bool = False) -> dict:
-    """Roda uma consulta com retry+backoff no fast-flights; se esgotar,
-    tenta SerpApi só nessa rodada (se houver chave e o teto de chamadas
-    não estiver atingido). Nunca levanta exceção
-    — sempre devolve um dict com 'ok' indicando sucesso ou falha."""
+def tentar_fast_flights_com_retry(spec: dict) -> dict:
+    """Só o fast-flights (grátis), com retry+backoff. Nunca levanta exceção."""
     erros = []
     for tentativa in range(1, config.MAX_TENTATIVAS_FAST_FLIGHTS + 1):
         try:
@@ -177,41 +174,31 @@ def executar_consulta(spec: dict, *, serpapi_key: Optional[str] = None, serpapi_
             erros.append(f"tentativa {tentativa}: {e}")
             if tentativa < config.MAX_TENTATIVAS_FAST_FLIGHTS:
                 time.sleep(config.BACKOFF_BASE_SEGUNDOS * (2 ** (tentativa - 1)))
-
-    erro_fast_flights = "; ".join(erros)
-
-    if serpapi_key and serpapi_teto_atingido:
-        return {
-            "ok": False,
-            "fonte": "nenhuma",
-            "ofertas": [],
-            "google_price_level": None,
-            "erro": f"fast-flights falhou ({erro_fast_flights}); fallback SerpApi bloqueado: teto de {config.MAX_SERPAPI_POR_24H} chamadas/24h atingido",
-        }
-
-    if serpapi_key:
-        try:
-            ofertas, price_level = _tentar_serpapi_fallback(spec, serpapi_key)
-            return {
-                "ok": True,
-                "fonte": "serpapi_fallback",
-                "ofertas": ofertas,
-                "google_price_level": price_level,
-                "erro": f"fast-flights falhou ({erro_fast_flights}); usado fallback SerpApi",
-            }
-        except Exception as e:
-            return {
-                "ok": False,
-                "fonte": "nenhuma",
-                "ofertas": [],
-                "google_price_level": None,
-                "erro": f"fast-flights falhou ({erro_fast_flights}); fallback SerpApi também falhou ({e})",
-            }
-
     return {
         "ok": False,
         "fonte": "nenhuma",
         "ofertas": [],
         "google_price_level": None,
-        "erro": f"fast-flights falhou ({erro_fast_flights}); sem SERPAPI_KEY pra fallback",
+        "erro": f"fast-flights falhou ({'; '.join(erros)})",
     }
+
+
+def tentar_serpapi(spec: dict, serpapi_key: str, erro_anterior: str) -> dict:
+    """Uma chamada ao SerpApi (gasta 1 busca da quota). Nunca levanta exceção."""
+    try:
+        ofertas, price_level = _tentar_serpapi_fallback(spec, serpapi_key)
+        return {
+            "ok": True,
+            "fonte": "serpapi_fallback",
+            "ofertas": ofertas,
+            "google_price_level": price_level,
+            "erro": f"{erro_anterior}; usado fallback SerpApi",
+        }
+    except Exception as e:
+        return {
+            "ok": False,
+            "fonte": "nenhuma",
+            "ofertas": [],
+            "google_price_level": None,
+            "erro": f"{erro_anterior}; fallback SerpApi também falhou ({e})",
+        }
